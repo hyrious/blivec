@@ -1,3 +1,6 @@
+overrides:
+  micromark-extension-math>katex: ^0.18.2
+
 configDependencies:
   '@pnpm/plugin-better-defaults': 0.3.0
   '@pnpm/plugin-trusted-deps': 0.2.2

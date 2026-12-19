@@ -26,13 +26,13 @@
     "lint": "eslint --fix"
   },
   "devDependencies": {
-    "@antfu/eslint-config": "^9.5.1",
+    "@antfu/eslint-config": "^10.0.0",
     "@hyrious/configs": "^0.1.6",
     "@hyrious/esbuild-dev": "^0.10.14",
     "@hyrious/esbuild-plugin-external": "^0.1.4",
-    "@types/node": "^26.5.1",
+    "@types/node": "^26.6.12",
     "esbuild": "^0.28.2",
-    "eslint": "^10.10.0",
+    "eslint": "^10.17.0",
     "typescript": "^6.0.3"
   }
 }
