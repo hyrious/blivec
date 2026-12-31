@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.14
+
+- Show video danmaku in mpv by default. Use `--terminal` to show comments in the terminal or `--no-danmaku` to turn them off.
+- Cache video comments and ASS subtitles for seven days.
+- Prefer mpv for `bl play` and `bl d`, falling back to ffplay when mpv is unavailable. Use `--mpv` or `--ffplay` to require a specific player.
+- Include TypeScript declarations in the npm package.
+
 ## 0.4.13
 
 - Print helpful message when spawn player failed.
