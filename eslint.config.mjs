@@ -6,7 +6,6 @@ export default antfu({
 }, {
   rules: {
     'antfu/reasonable-newline': 'off',
-    'jsdoc/no-unnecessary-type-assertion': 'off',
     'pnpm/yaml-enforce-settings': 'off',
   },
 })

@@ -17,9 +17,9 @@ jobs:
       cancel-in-progress: true
     steps:
       - uses: actions/checkout@v7
-      - uses: pnpm/setup@v2
+      - uses: pnpm/setup@v3
         with:
           version: latest
           runtime: node@lts
-      - run: pnpm install && pnpm build
+      - run: pnpm build
       - run: pnpm publish --access public --no-git-checks
