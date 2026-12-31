@@ -41,17 +41,24 @@ bl ...args
   bl get <room_id>                  # get stream url
      --json                         # print them in json
 
+  bl play <url-or-keyword>          # play a video with ASS danmaku in mpv
+     --terminal                     # show danmaku in the terminal instead (requires mpv)
+     --no-danmaku                   # skip video danmaku
+
   bl feed                           # get feed list (requires cookie)
      --json                         # print them in json
 
   bl d <room_id> [--interval=1]     # dd mode
      --interval=<minutes>           # set 0 to disable polling
-     --mpv                          # open in mpv instead
      --on-close=<behavior>          # do something on window close
                 default             # restart player    (alias: --default)
                 ask                 # ask quality again (alias: --ask)
                 quit                # quit DD mode      (alias: --quit)
-     -- [...player_args]            # pass args to ffplay or mpv
+
+  bl play / bl d                    # prefer mpv, fall back to ffplay without video danmaku
+     --mpv                          # require mpv
+     --ffplay                       # require ffplay
+     -- [...player_args]            # pass args to the player
 ```
 
 ## Develop

@@ -1,7 +1,9 @@
 import type { OutgoingHttpHeaders } from 'node:http'
 
 import cp from 'node:child_process'
+import { once } from 'node:events'
 import fs from 'node:fs'
+import path from 'node:path'
 import process from 'node:process'
 import readline from 'node:readline'
 import tty from 'node:tty'
@@ -55,7 +57,10 @@ ${blackBgWhite('Usage:')} bl <command> [arguments]
   ${bold('   --video')}              assume the keyword is not live but video
   ${bold('   --json')}               print streams in json
 
-  ${bold('bl play <url>')}           get video url and play it
+  ${bold('bl play <url>')}           play video with danmaku when using mpv
+  ${bold('   --mpv, --ffplay')}      specify player (default: mpv over ffplay)
+  ${bold('   --terminal')}           show danmaku in the terminal instead
+  ${bold('   --no-danmaku')}         disable video danmaku
   ${bold('   --format=mp4')}         mp4, dash (1080p), av1
   ${bold('   --quality=480p')}       240p, 360p, 480p, 720p, 720p60, 1080p
 
@@ -66,7 +71,7 @@ ${blackBgWhite('Usage:')} bl <command> [arguments]
 
   ${bold('bl d <room_id>')}          dd mode
   ${bold('   --interval=1')}         polling interval in minutes, 0 means once
-  ${bold('   --mpv')}                open in mpv instead of ffplay
+  ${bold('   --mpv, --ffplay')}      specify player (default: mpv over ffplay)
   ${bold('   --on-close=default')}   do somthing on player close
   ${bold('              default')}   restart player    (alias: --default)
   ${bold('              ask')}       ask quality again (alias: --ask)
@@ -222,49 +227,131 @@ const headers: OutgoingHttpHeaders = {
 
 const headersCmdline = Object.entries(headers).map(([k, v]) => `${k}: ${v}`)
 
-function spawnPlayer(mpv: boolean, url: string, title: string, extra: string[]) {
-  let error: Error | null = null
-  if (mpv) {
-    const args = ['--quiet']
-    args.push(`--http-header-fields=${headersCmdline.join(',')}`)
-    args.push(`--title=${title}`)
-    args.push('--geometry=50%')
-    args.push(...extra)
-    args.push(url)
+type Player = 'mpv' | 'ffplay'
+
+function available(player: Player) {
+  const binary = process.platform === 'win32' ? `${player}.exe` : player
+  return process.env.PATH?.split(path.delimiter).some((dir) => {
+    const file = path.join(dir, binary)
     try {
-      return cp.spawn('mpv', args, { stdio: 'ignore', detached: true })
+      fs.accessSync(file, fs.constants.X_OK)
+      return fs.statSync(file).isFile()
     }
-    catch (err) {
-      error = err as Error
+    catch {
+      return false
     }
+  })
+}
+
+function selectPlayer(requested?: Player): Player {
+  if (requested) {
+    if (available(requested))
+      return requested
+    log.error(`Cannot find executable ${requested} in PATH`)
+  }
+  else if (available('mpv')) {
+    return 'mpv'
+  }
+  else if (available('ffplay')) {
+    log.info('mpv not found, using ffplay')
+    return 'ffplay'
   }
   else {
-    const args = ['-hide_banner', '-loglevel', 'error']
-    args.push('-headers', headersCmdline.map(e => `${e}\r\n`).join(''))
-    args.push('-window_title', title)
-    args.push('-x', '720', '-y', '405')
-    args.push(...extra)
-    args.push(url)
-    try {
-      return cp.spawn('ffplay', args, { stdio: 'ignore' })
-    }
-    catch (err) {
-      error = err as Error
-    }
-  }
-  if (error) {
-    log.error(`Failed to spawn player: ${error.message}`)
-    if ((error as { code?: string }).code === 'ENOENT') {
-      log.error(mpv ? 'Try `scoop install mpv`' : 'Try `scoop install ffmpeg`')
-    }
-  }
-  else {
-    log.error('Failed to spawn player for unknown reason')
+    log.error('Cannot find mpv or ffplay in PATH')
   }
   process.exit(1)
 }
 
-async function getVideo(url: string, { play = false, json = false, yes = false, mpv = false, format = 'mp4', quality = '480p', args = [] as string[] } = {}) {
+function spawnPlayer(player: Player, url: string, title: string, extra: string[], terminal = false) {
+  const mpv = player === 'mpv'
+  const args: string[] = []
+  if (mpv) {
+    if (terminal)
+      args.push('--terminal=yes', `--term-status-msg=bl-time=\${=time-pos}`)
+    else
+      args.push('--quiet')
+    args.push(`--http-header-fields=${headersCmdline.join(',')}`)
+    args.push(`--title=${title}`, '--geometry=50%')
+  }
+  else {
+    args.push('-hide_banner', '-loglevel', 'error')
+    args.push('-headers', headersCmdline.map(e => `${e}\r\n`).join(''))
+    args.push('-window_title', title, '-x', '720', '-y', '405')
+  }
+  const child = cp.spawn(player, [...args, ...extra, url], {
+    stdio: terminal ? ['ignore', 'pipe', 'ignore'] : 'ignore',
+    detached: mpv,
+  })
+  child.once('error', (error) => {
+    log.error(`Failed to start ${player}: ${error.message}`)
+    process.exit(1)
+  })
+  return child
+}
+
+type DanmakuMode = 'ass' | 'terminal' | 'off'
+
+async function playWithComments(url: string, title: string, cid: number, mode: 'ass' | 'terminal', args: string[]) {
+  closeRepl()
+  let comments: bl.Comment[] = []
+  try {
+    const result = await bl.loadDanmaku(cid, mode)
+    if (result.file)
+      args = ['--sub-ass-override=no', `--sub-file=${result.file}`, ...args]
+    else if (result.comments?.length)
+      comments = result.comments
+    else
+      log.info('No supported danmaku found')
+  }
+  catch (error) {
+    log.error(`Playing without danmaku: ${error.message}`)
+  }
+
+  const terminal = mode === 'terminal' && comments.length > 0
+  const child = spawnPlayer('mpv', url, title, args, terminal)
+  function stop() {
+    child.kill()
+    process.exit(130)
+  }
+  process.once('SIGINT', stop)
+  process.once('SIGTERM', stop)
+  if (terminal && child.stdout) {
+    let screen = false
+    let previous = ''
+    const output = process.stdout
+    readline.createInterface({ input: child.stdout }).on('line', (line) => {
+      if (!line.startsWith('bl-time='))
+        return
+      const time = Number(line.slice(8))
+      if (!Number.isFinite(time))
+        return
+      const frame = bl.visibleComments(comments, time, output.rows - 1)
+        .map(c => Array.from(c.text).slice(0, Math.floor((output.columns - 1) / 2)).join(''))
+        .join('\n')
+      if (frame !== previous) {
+        if (!screen) {
+          output.write('\x1B[?1049h')
+          process.once('exit', () => fs.writeSync(1, '\x1B[?1049l'))
+          screen = true
+        }
+        output.write(`\x1B[H\x1B[2J${frame}`)
+        previous = frame
+      }
+    })
+  }
+  try {
+    const [code] = await once(child, 'close')
+    if (code)
+      throw new Error(`mpv exited with code ${code}`)
+  }
+  catch (error) {
+    log.catchError(error)
+    process.exitCode = 1
+  }
+}
+
+async function getVideo(url: string, { play = false, danmaku = 'ass' as DanmakuMode, json = false, yes = false, player = 'mpv' as Player, format = 'mp4', quality = '480p', args = [] as string[] } = {}) {
+  let cid!: number
   let desc!: string, video_title!: string, video_url!: string[], data!: bl.PlayVideoInfo
 
   if (!(quality in bl.QN)) {
@@ -291,7 +378,6 @@ async function getVideo(url: string, { play = false, json = false, yes = false, 
         log.info(`  ${String(i + 1).padStart(width)}: ${title} (${formatDuration(duration)})`)
         choices.push(i + 1)
       }
-      video_title = videos[0].title
       choices.push('Y=1', 'n')
       let answer = 'Y'
       if (yes || videos.length === 1) {
@@ -309,6 +395,8 @@ async function getVideo(url: string, { play = false, json = false, yes = false, 
       else if (answer[0].toLowerCase() === 'n')
         process.exit(0)
 
+      cid = selected.cid
+      video_title = selected.title
       data = await selected.get()
       const { quality, durl } = data
       if (json) {
@@ -328,6 +416,17 @@ async function getVideo(url: string, { play = false, json = false, yes = false, 
   catch (err) {
     log.catchError(err)
     process.exitCode = 1
+    return
+  }
+
+  if (!data)
+    return
+
+  function launch(address: string) {
+    log.info(`Now Playing: [${desc}] ${video_title}`)
+    if (player === 'mpv' && danmaku !== 'off')
+      return playWithComments(address, video_title, cid, danmaku, args)
+    return once(spawnPlayer(player, address, video_title, args), 'spawn')
   }
 
   if (data.dash) {
@@ -356,9 +455,7 @@ async function getVideo(url: string, { play = false, json = false, yes = false, 
       cp.spawn('ffmpeg', temp_args, { detached: true }) // will show a window, never mind
       log.info('DASH may not always work, set a lower quality if failed')
       // 2. Play it
-      log.info(`Now Playing: [${desc}] ${video_title}`)
-      const child = spawnPlayer(mpv, temp_address, video_title, args)
-      child.on('exit', () => process.exit(0))
+      await launch(temp_address)
     }
     else {
       v && console.log(`  video: ${v}`)
@@ -368,9 +465,7 @@ async function getVideo(url: string, { play = false, json = false, yes = false, 
   }
 
   if (play && video_url && video_url.length > 0) {
-    log.info(`Now Playing: [${desc}] ${video_title}`)
-    const child = spawnPlayer(mpv, video_url[0], video_title, args)
-    child.on('exit', () => process.exit(0))
+    await launch(video_url[0])
   }
 
   if (!video_url || video_url.length === 0)
@@ -482,7 +577,7 @@ async function get(id: number, { json = false } = {}) {
   }
 }
 
-async function D(id: number, { interval = 1, mpv = false, on_close = 'default', yes = false, args = [] as string[] } = {}) {
+async function D(id: number, player: Player, { interval = 1, on_close = 'default', yes = false, args = [] as string[] } = {}) {
   log.info(`DD ${id} ${interval > 0 ? `every ${formatInterval(interval)}` : 'once'}`)
 
   let con!: bl.Connection
@@ -578,7 +673,7 @@ async function D(id: number, { interval = 1, mpv = false, on_close = 'default', 
       process.exit(0)
 
     log.info(`Now playing: [${selected}] ${info.title}`)
-    child = spawnPlayer(mpv, info.streams[selected].url, info.title, args)
+    child = spawnPlayer(player, info.streams[selected].url, info.title, args)
     con ||= listen(id)
     child.on('exit', () => {
       if (!(on_close === 'quit' || on_close === 'exit'))
@@ -605,6 +700,8 @@ async function D(id: number, { interval = 1, mpv = false, on_close = 'default', 
 
   return con
 }
+
+bl.cleanDanmakuCache()
 
 const args = process.argv.slice(2)
 if (args.length === 0 || args.includes('-h') || args.includes('--help')) {
@@ -641,6 +738,12 @@ function apply_config(dd: string[] | undefined) {
   }
 }
 
+const flags = args.slice(0, args.includes('--') ? args.indexOf('--') : args.length)
+if (flags.includes('--mpv') && flags.includes('--ffplay')) {
+  log.error('Choose either --mpv or --ffplay')
+  process.exit(1)
+}
+
 const config = bl.read_config()
 if (config) {
   if (args[0] === 'play')
@@ -653,7 +756,8 @@ let d = false
 let yes = false
 let video = false
 let json = false
-let mpv = false
+let requested: Player | undefined
+let danmaku: DanmakuMode = 'ass'
 let interval = 1
 let format = 'mp4'
 let quality = '480p'
@@ -670,8 +774,12 @@ for (let i = 0; i < args.length; ++i) {
     json = true
     continue
   }
-  if (args[i] === '--mpv') {
-    mpv = true
+  if (args[i] === '--terminal' || args[i] === '--no-danmaku') {
+    danmaku = args[i] === '--terminal' ? 'terminal' : 'off'
+    continue
+  }
+  if (args[i] === '--mpv' || args[i] === '--ffplay') {
+    requested = args[i] === '--mpv' ? 'mpv' : 'ffplay'
     continue
   }
   if (args[i] === '--video') {
@@ -798,9 +906,16 @@ if (action === 'get' && video && !roomId.includes('://')) {
   // now roomId is a video URL
 }
 
+const playback = action === 'play' || action === 'd' || action === 'dd' || action === 'feed'
+const player = playback ? selectPlayer(requested) : undefined
+if (danmaku === 'terminal' && (action !== 'play' || player !== 'mpv' || !process.stdout.isTTY)) {
+  log.error('--terminal requires bl play with mpv and an interactive terminal')
+  process.exit(1)
+}
+
 // handle "get <url>" here
 if ((action === 'get' || action === 'play') && roomId.includes('://')) {
-  await getVideo(roomId, { json, yes, play: action === 'play', mpv, format, quality, args: playerArgs })
+  await getVideo(roomId, { json, yes, danmaku, play: action === 'play', player, format, quality, args: playerArgs })
   process.exit()
 }
 
@@ -835,7 +950,7 @@ if (action === 'play') {
       process.exit(0)
     roomId = selected.arcurl
   }
-  await getVideo(roomId, { json, yes, play: true, mpv, format, quality })
+  await getVideo(roomId, { json, yes, danmaku, play: true, player, format, quality, args: playerArgs })
   process.exit()
 }
 
@@ -887,6 +1002,6 @@ if (action === 'listen') {
 else if (action === 'get') {
   await get(id, { json })
 }
-else {
-  sigint(await D(id, { interval, mpv, on_close, args: playerArgs, yes }))
+else if (player) {
+  sigint(await D(id, player, { interval, on_close, args: playerArgs, yes }))
 }
